@@ -80,3 +80,4 @@ La respuesta contiene `movimientos` con `id`, `cuenta`, `transferencia_id`, `tip
 Las pruebas generan JWT HS256 sintéticos con Nimbus y una clave de prueba; no requieren tokens reales. La integración con RIPI, una base de datos durable, migraciones y pruebas de rendimiento quedan fuera de esta entrega.
 
 
+
