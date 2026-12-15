@@ -1,47 +1,80 @@
-# Proyecto Base Implementando Clean Architecture
+# Servicio de transferencias bancarias
 
-## Antes de Iniciar
+Implementación de la Parte 1 del enunciado con Java 21, Spring Boot WebFlux y la estructura Clean Architecture del scaffold Bancolombia 5.5.1. Las rutas usan handlers funcionales.
 
-Empezaremos por explicar los diferentes componentes del proyectos y partiremos de los componentes externos, continuando con los componentes core de negocio (dominio) y por último el inicio y configuración de la aplicación.
+## Alcance y limitaciones
 
-Lee el artículo [Clean Architecture — Aislando los detalles](https://medium.com/bancolombia-tech/clean-architecture-aislando-los-detalles-4f9530f35d7a)
+- Implementa creación de transferencias pendientes, consulta de transferencias y extracto paginado de movimientos.
+- Carga las ocho cuentas, seis transferencias y seis movimientos del enunciado.
+- La persistencia es en memoria: el estado y las nuevas operaciones se reinician al reiniciar el proceso. No es una solución durable ni apta para producción.
+- No se envían órdenes a RIPI en esta parte.
+- Los importes de transferencia deben ser pesos enteros; se acepta la representación JSON decimal únicamente con `.00`. El GMF se redondea al peso más cercano.
+- El JWT exige firma HS256 válida, `sub` y `exp`. No se validan `iss` ni `aud` porque el enunciado no define sus valores.
 
-# Arquitectura
+## Requisitos y ejecución
 
-![Clean Architecture](https://miro.medium.com/max/1400/1*ZdlHz8B0-qu9Y-QO3AXR_w.png)
+Se requiere JDK 21. El proyecto incluye Gradle Wrapper.
 
-## Domain
+En PowerShell, define una clave sintética para desarrollo y ejecuta el servicio:
 
-Es el módulo más interno de la arquitectura, pertenece a la capa del dominio y encapsula la lógica y reglas del negocio mediante modelos y entidades del dominio.
+```powershell
+$bytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$env:JWT_SECRET_BASE64 = [Convert]::ToBase64String($bytes)
+.\gradlew.bat :app-service:bootRun
+```
 
-## Usecases
+La variable `JWT_SECRET_BASE64` debe contener al menos 32 bytes codificados en Base64. No uses esta clave de desarrollo en ambientes compartidos ni incluyas secretos reales en el repositorio. Todas las rutas requieren `Authorization: Bearer <JWT>`.
 
-Este módulo gradle perteneciente a la capa del dominio, implementa los casos de uso del sistema, define lógica de aplicación y reacciona a las invocaciones desde el módulo de entry points, orquestando los flujos hacia el módulo de entities.
+## API
 
-## Infrastructure
+### Crear transferencia
 
-### Helpers
+`POST /transferencias`
 
-En el apartado de helpers tendremos utilidades generales para los Driven Adapters y Entry Points.
+Requiere `Idempotency-Key` con un UUID y un JWT cuyo `sub` coincida con el documento titular de la cuenta de origen.
 
-Estas utilidades no están arraigadas a objetos concretos, se realiza el uso de generics para modelar comportamientos
-genéricos de los diferentes objetos de persistencia que puedan existir, este tipo de implementaciones se realizan
-basadas en el patrón de diseño [Unit of Work y Repository](https://medium.com/@krzychukosobudzki/repository-design-pattern-bc490b256006)
+```json
+{
+  "cuenta_origen": "4510000117",
+  "entidad_destino": "1023",
+  "cuenta_destino": "0098765432",
+  "monto": "350000.00"
+}
+```
 
-Estas clases no puede existir solas y debe heredarse su compartimiento en los **Driven Adapters**
+Responde `201` con `id`, `estado`, `monto` y `gmf`. En esta parte el estado inicial es `PENDIENTE` y no se llama a RIPI. Repetir la misma clave y el mismo cuerpo devuelve la transferencia original; reutilizar la clave con otro cuerpo responde `409`.
 
-### Driven Adapters
+Los errores de negocio responden `422` con `codigo` y `mensaje`: `SALDO_INSUFICIENTE`, `CUENTA_NO_ACTIVA`, `LIMITE_DIARIO_EXCEDIDO` o `DATOS_INVALIDOS`.
 
-Los driven adapter representan implementaciones externas a nuestro sistema, como lo son conexiones a servicios rest,
-soap, bases de datos, lectura de archivos planos, y en concreto cualquier origen y fuente de datos con la que debamos
-interactuar.
+### Consultar transferencia
 
-### Entry Points
+`GET /transferencias/{id}`
 
-Los entry points representan los puntos de entrada de la aplicación o el inicio de los flujos de negocio.
+Devuelve `200` solamente si la transferencia pertenece al titular autenticado. Si no existe o pertenece a otro titular responde `404`.
 
-## Application
+### Consultar movimientos
 
-Este módulo es el más externo de la arquitectura, es el encargado de ensamblar los distintos módulos, resolver las dependencias y crear los beans de los casos de use (UseCases) de forma automática, inyectando en éstos instancias concretas de las dependencias declaradas. Además inicia la aplicación (es el único módulo del proyecto donde encontraremos la función “public static void main(String[] args)”.
+`GET /cuentas/{numero}/movimientos?desde=AAAA-MM-DD&hasta=AAAA-MM-DD&limite=50&cursor=...`
 
-**Los beans de los casos de uso se disponibilizan automaticamente gracias a un '@ComponentScan' ubicado en esta capa.**
+Las fechas son inclusivas e interpretadas en hora Colombia. Los movimientos se ordenan por fecha descendente y, en caso de empate, por ID descendente. El tamaño predeterminado es 50 y el máximo 100. `siguiente` es `null` cuando no hay otra página; de lo contrario contiene un cursor opaco de keyset.
+
+La respuesta contiene `movimientos` con `id`, `cuenta`, `transferencia_id`, `tipo`, `valor`, `saldo_contable_resultante` y `fecha_hora_utc`.
+
+## Reglas aplicadas
+
+- Solo se debitan cuentas `ACTIVA` y el saldo disponible descuenta valores en canje y embargados.
+- El GMF es 4‰; las cuentas de ahorros marcadas como exentas usan el acumulado mensual y el umbral de 350 UVT de 2026. Se grava solo el excedente y se redondea con `HALF_UP` al peso.
+- El límite diario de 10.000.000 COP se calcula sobre el principal por día calendario en hora Colombia. Transferencias pendientes, enviadas y aceptadas reservan límite; las rechazadas no cuentan.
+- La creación registra movimientos de débito separados para la transferencia y el GMF cuando este es mayor que cero. Los movimientos existentes no se editan ni eliminan.
+- El commit en memoria verifica versión de cuenta e idempotencia antes de actualizar la cuenta, la transferencia y sus movimientos.
+
+## Pruebas y arquitectura
+
+```powershell
+.\gradlew.bat :transfer-store:test
+.\gradlew.bat :app-service:test
+.\gradlew.bat validateStructure
+```
+
+Las pruebas generan JWT HS256 sintéticos con Nimbus y una clave de prueba; no requieren tokens reales. La integración con RIPI, una base de datos durable, migraciones y pruebas de rendimiento quedan fuera de esta entrega.
