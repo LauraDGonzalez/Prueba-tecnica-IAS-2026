@@ -1,0 +1,12 @@
+
+dependencies {
+}
+
+dependencies {
+    implementation project(':reactive-web')
+    implementation project(':transfer-store')
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
+    testImplementation 'org.springframework.boot:spring-boot-starter-webflux-test'
+    testImplementation 'org.springframework.security:spring-security-test'
+}
